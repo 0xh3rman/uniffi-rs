@@ -71,9 +71,20 @@ unsafe fn {{ meth.dispatch_fn_rs }}(
         let mut return_value: ::std::option::Option<{{ meth.callable.result.return_type_rs() }}> = ::std::option::Option::None;
         {%- endif %}
 
+        {%- if let Some(args_buffer) = meth.callable.args_buffer %}
+        // There are too many arguments to pass them directly, so they're packed in a FFI buffer
+        let uniffi_args_ptr = uniffi::ffibuffer::alloc({{ args_buffer.size }})?;
+        {%- endif %}
         {%- for arg in meth.callable.arguments %}
+        {%- if let Some(offset) = arg.buffer_offset() %}
+        {{ arg.ty.write_fn_rs() }}(uniffi_args_ptr.add({{ offset }}), {{ arg.name_rs() }})?;
+        {%- else %}
         let uniffi_arg_lowered{{ arg.index }} = {{ arg.ty.lower_fn_rs() }}(uniffi_env, {{ arg.name_rs() }})?;
+        {%- endif %}
         {%- endfor %}
+        {%- if let Some(args_buffer) = meth.callable.args_buffer %}
+        let uniffi_args_buffer = uniffi_jni::lower_buffer(uniffi_env, uniffi_args_ptr, {{ args_buffer.size }})?;
+        {%- endif %}
 
         let uniffi_result = METHOD.{{ meth.jni_method_call_name() }}(uniffi_env, [
             uniffi_jni::jvalue {
@@ -85,12 +96,19 @@ unsafe fn {{ meth.dispatch_fn_rs }}(
             },
             {%- endif %}
             {%- for arg in meth.callable.arguments %}
+            {%- if arg.buffer_offset().is_none() %}
             {%- for (var, ffi_type) in arg.ty.ffi_values_rs(format!("uniffi_arg_lowered{}", arg.index)) %}
             uniffi_jni::jvalue {
                 {{ ffi_type.jvalue_field() }}: {{ var }},
             },
             {%- endfor %}
+            {%- endif %}
             {%- endfor %}
+            {%- if meth.callable.args_buffer.is_some() %}
+            uniffi_jni::jvalue {
+                l: uniffi_args_buffer,
+            },
+            {%- endif %}
         ]);
 
         match uniffi_result {
@@ -150,9 +168,20 @@ async unsafe fn {{ meth.dispatch_fn_rs }}(
 
     let (uniffi_sender, uniffi_receiver) = uniffi::oneshot::channel::<uniffi::Result<{{ meth.callable.result.return_type_rs() }}>>();
     uniffi_jni::attach_current_thread(uniffi_get_global_jvm(), |uniffi_env| -> uniffi::Result<()> {
+        {%- if let Some(args_buffer) = meth.callable.args_buffer %}
+        // There are too many arguments to pass them directly, so they're packed in a FFI buffer
+        let uniffi_args_ptr = uniffi::ffibuffer::alloc({{ args_buffer.size }})?;
+        {%- endif %}
         {%- for arg in meth.callable.arguments %}
+        {%- if let Some(offset) = arg.buffer_offset() %}
+        {{ arg.ty.write_fn_rs() }}(uniffi_args_ptr.add({{ offset }}), {{ arg.name_rs() }})?;
+        {%- else %}
         let uniffi_arg_lowered_{{ arg.index }} = {{ arg.ty.lower_fn_rs() }}(uniffi_env, {{ arg.name_rs() }})?;
+        {%- endif %}
         {%- endfor %}
+        {%- if let Some(args_buffer) = meth.callable.args_buffer %}
+        let uniffi_args_buffer = uniffi_jni::lower_buffer(uniffi_env, uniffi_args_ptr, {{ args_buffer.size }})?;
+        {%- endif %}
 
         METHOD.{{ meth.jni_method_call_name() }}(uniffi_env, [
             uniffi_jni::jvalue {
@@ -162,12 +191,19 @@ async unsafe fn {{ meth.dispatch_fn_rs }}(
                 j: uniffi_sender.into_raw().expose_provenance() as ::std::primitive::i64,
             },
             {%- for arg in meth.callable.arguments %}
+            {%- if arg.buffer_offset().is_none() %}
             {%- for (var, ffi_type) in arg.ty.ffi_values_rs(format!("uniffi_arg_lowered_{}", arg.index)) %}
             uniffi_jni::jvalue {
                 {{ ffi_type.jvalue_field() }}: {{ var }},
             },
             {%- endfor %}
+            {%- endif %}
             {%- endfor %}
+            {%- if meth.callable.args_buffer.is_some() %}
+            uniffi_jni::jvalue {
+                l: uniffi_args_buffer,
+            },
+            {%- endif %}
         ]).to_anyhow_result(uniffi_env, "{{ meth.jni_method_call_name() }}")?;
         uniffi::Result::Ok(())
     })?;
